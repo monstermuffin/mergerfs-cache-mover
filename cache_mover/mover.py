@@ -409,44 +409,37 @@ def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=Non
     total_time = 0
     start_time = time()
 
+    # (label, function, argument) for every move, in os.walk order: regular files, then
+    # hardlink groups, then symlinks.
+    tasks = [(src, move_file, src) for src in regular_files]
+    tasks += [(f"hardlink_group_{inode}", move_hardlinked_files, group) for inode, group in hardlink_groups.items()]
+    tasks += [(f"symlink_{src}", move_symlink, src) for src, target in symlinks.items()]
+
+    if config['Settings'].get('MOVE_ORDER') == 'oldest':
+        # The executor starts tasks in submission order, so oldest-first submission moves
+        # the least recently modified files first. A hardlink group shares one inode, so
+        # any of its paths gives its mtime.
+        def mtime(task):
+            path = task[2][0] if isinstance(task[2], list) else task[2]
+            try:
+                return os.lstat(path).st_mtime
+            except OSError:
+                return float('inf')
+        tasks.sort(key=mtime)
+        logging.info("Moving files oldest first (MOVE_ORDER: oldest)")
+
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_file = {
             executor.submit(
-                move_file, 
-                src, 
-                backing_path, 
+                func,
+                arg,
+                backing_path,
                 config,
                 target_reached_lock,
                 dry_run,
                 stop_event
-            ): src for src in regular_files
+            ): label for label, func, arg in tasks
         }
-        
-        for inode, group in hardlink_groups.items():
-            future_to_file[
-                executor.submit(
-                    move_hardlinked_files,
-                    group,
-                    backing_path,
-                    config,
-                    target_reached_lock,
-                    dry_run,
-                    stop_event
-                )
-            ] = f"hardlink_group_{inode}"
-
-        for src, target in symlinks.items():
-            future_to_file[
-                executor.submit(
-                    move_symlink,
-                    src,
-                    backing_path,
-                    config,
-                    target_reached_lock,
-                    dry_run,
-                    stop_event
-                )
-            ] = f"symlink_{src}"
 
         for future in as_completed(future_to_file):
             if stop_event and stop_event.is_set():
