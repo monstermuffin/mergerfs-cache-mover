@@ -47,6 +47,13 @@ def get_file_inode(path):
         logging.warning(f"Error getting inode for {path}: {e}")
         return None
 
+def get_file_mtime(path, default=None):
+    try:
+        return os.lstat(path).st_mtime
+    except (OSError, IOError) as e:
+        logging.warning(f"Error getting mtime for {path}: {e}")
+        return default
+
 def get_hardlink_groups(files):
     hardlink_groups = defaultdict(list)
     

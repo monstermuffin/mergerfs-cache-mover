@@ -114,7 +114,7 @@ def load_config(config_path=None):
         config['Settings']['MAX_LOG_SIZE_MB'] = 100
         config['Settings']['BACKUP_COUNT'] = 1
 
-    move_order = str(config['Settings']['MOVE_ORDER']).strip().lower()
+    move_order = str(config['Settings']['MOVE_ORDER'] or '').strip().lower() or 'walk'
     if move_order not in MOVE_ORDERS:
         raise ValueError(f"MOVE_ORDER must be one of {', '.join(MOVE_ORDERS)}, not '{move_order}'")
     config['Settings']['MOVE_ORDER'] = move_order
