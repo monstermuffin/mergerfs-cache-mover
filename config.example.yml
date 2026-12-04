@@ -27,4 +27,6 @@ Settings:
 
   KEEP_EMPTY_DIRS: false #Set to true to preserve empty directories after moving files.
 
+  MOVE_ORDER: walk #walk: directory-walk order. oldest: least recently modified files first, so the newest stay on the cache.
+
   # INSTANCE_ID: tier01  #For running multiple instances, read README.md for more info, leave blank if unsure.

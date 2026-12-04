@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import Lock, Event
 from time import time
 
-from .filesystem import get_fs_usage, get_fs_free_space, _format_bytes
+from .filesystem import get_fs_usage, get_fs_free_space, get_file_mtime, _format_bytes
 from .hardlink_manager import create_hardlink_safe
 
 def generate_temp_filename(original_path):
@@ -409,44 +409,26 @@ def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=Non
     total_time = 0
     start_time = time()
 
+    tasks = [(src, move_file, src, src) for src in regular_files]
+    tasks += [(f"hardlink_group_{inode}", move_hardlinked_files, group, group[0]) for inode, group in hardlink_groups.items()]
+    tasks += [(f"symlink_{src}", move_symlink, src, src) for src in symlinks]
+
+    if config['Settings'].get('MOVE_ORDER') == 'oldest':
+        tasks.sort(key=lambda task: get_file_mtime(task[3], default=float('inf')))
+        logging.info("Moving files oldest first (MOVE_ORDER: oldest)")
+
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_file = {
             executor.submit(
-                move_file, 
-                src, 
-                backing_path, 
+                func,
+                arg,
+                backing_path,
                 config,
                 target_reached_lock,
                 dry_run,
                 stop_event
-            ): src for src in regular_files
+            ): label for label, func, arg, _ in tasks
         }
-        
-        for inode, group in hardlink_groups.items():
-            future_to_file[
-                executor.submit(
-                    move_hardlinked_files,
-                    group,
-                    backing_path,
-                    config,
-                    target_reached_lock,
-                    dry_run,
-                    stop_event
-                )
-            ] = f"hardlink_group_{inode}"
-
-        for src, target in symlinks.items():
-            future_to_file[
-                executor.submit(
-                    move_symlink,
-                    src,
-                    backing_path,
-                    config,
-                    target_reached_lock,
-                    dry_run,
-                    stop_event
-                )
-            ] = f"symlink_{src}"
 
         for future in as_completed(future_to_file):
             if stop_event and stop_event.is_set():
