@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from threading import Lock, Event
 from time import time
 
-from .filesystem import get_fs_usage, get_fs_free_space, _format_bytes
+from .filesystem import get_fs_usage, get_fs_free_space, get_file_mtime, _format_bytes
 from .hardlink_manager import create_hardlink_safe
 
 def generate_temp_filename(original_path):
@@ -409,23 +409,12 @@ def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=Non
     total_time = 0
     start_time = time()
 
-    # (label, function, argument) for every move, in os.walk order: regular files, then
-    # hardlink groups, then symlinks.
-    tasks = [(src, move_file, src) for src in regular_files]
-    tasks += [(f"hardlink_group_{inode}", move_hardlinked_files, group) for inode, group in hardlink_groups.items()]
-    tasks += [(f"symlink_{src}", move_symlink, src) for src, target in symlinks.items()]
+    tasks = [(src, move_file, src, src) for src in regular_files]
+    tasks += [(f"hardlink_group_{inode}", move_hardlinked_files, group, group[0]) for inode, group in hardlink_groups.items()]
+    tasks += [(f"symlink_{src}", move_symlink, src, src) for src in symlinks]
 
     if config['Settings'].get('MOVE_ORDER') == 'oldest':
-        # The executor starts tasks in submission order, so oldest-first submission moves
-        # the least recently modified files first. A hardlink group shares one inode, so
-        # any of its paths gives its mtime.
-        def mtime(task):
-            path = task[2][0] if isinstance(task[2], list) else task[2]
-            try:
-                return os.lstat(path).st_mtime
-            except OSError:
-                return float('inf')
-        tasks.sort(key=mtime)
+        tasks.sort(key=lambda task: get_file_mtime(task[3], default=float('inf')))
         logging.info("Moving files oldest first (MOVE_ORDER: oldest)")
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -438,7 +427,7 @@ def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=Non
                 target_reached_lock,
                 dry_run,
                 stop_event
-            ): label for label, func, arg in tasks
+            ): label for label, func, arg, _ in tasks
         }
 
         for future in as_completed(future_to_file):
