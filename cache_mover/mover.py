@@ -5,10 +5,10 @@ import stat
 import secrets
 import string
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from threading import Lock, Event
+from collections import namedtuple
 from time import time
 
-from .filesystem import get_fs_usage, get_fs_free_space, _format_bytes
+from .filesystem import get_fs_free_space, get_file_mtime, _format_bytes
 from .hardlink_manager import create_hardlink_safe
 
 def generate_temp_filename(original_path):
@@ -56,13 +56,12 @@ def makedirs_preserve_stats(src_dir, dest_dir): # dir tree perm fix attempt v1.3
             logging.error(f"Failed to create or set permissions for {new_dir}: {e}")
             raise
 
-def move_file(src, dest_base, config, target_reached_lock, dry_run=False, stop_event=None):
+def move_file(src, dest_base, config, dry_run=False, stop_event=None):
     if stop_event and stop_event.is_set():
         return False, 0, 0
 
     cache_path = config['Paths']['CACHE_PATH']
     backing_path = config['Paths']['BACKING_PATH']
-    target_percentage = config['Settings']['TARGET_PERCENTAGE']
     
     rel_path = os.path.relpath(src, cache_path)
     dest = os.path.join(dest_base, rel_path)
@@ -72,11 +71,6 @@ def move_file(src, dest_base, config, target_reached_lock, dry_run=False, stop_e
         file_size = os.path.getsize(src)
         start_time = time()
         
-        with target_reached_lock:
-            current_usage = get_fs_usage(cache_path)
-            if current_usage <= target_percentage:
-                return False, 0, 0
-
         src_stat = os.stat(src)
         logging.debug(f"Source file {src} permissions: mode={oct(stat.S_IMODE(src_stat.st_mode))}, uid={src_stat.st_uid}, gid={src_stat.st_gid}")
 
@@ -171,24 +165,18 @@ def move_file(src, dest_base, config, target_reached_lock, dry_run=False, stop_e
         logging.error(f"Error moving file {src}: {e}")
         return False, 0, 0
 
-def move_hardlinked_files(hardlink_group, dest_base, config, target_reached_lock, dry_run=False, stop_event=None):
+def move_hardlinked_files(hardlink_group, dest_base, config, dry_run=False, stop_event=None):
     if stop_event and stop_event.is_set():
         return False, 0, 0
 
     cache_path = config['Paths']['CACHE_PATH']
     backing_path = config['Paths']['BACKING_PATH']
-    target_percentage = config['Settings']['TARGET_PERCENTAGE']
     
     try:
         src_first = hardlink_group[0]
         file_size = os.path.getsize(src_first)
         start_time = time()
         
-        with target_reached_lock:
-            current_usage = get_fs_usage(cache_path)
-            if current_usage <= target_percentage:
-                return False, 0, 0
-
         if not dry_run and get_fs_free_space(backing_path) < file_size:
             logging.error(f"Not enough space in backing storage for hardlinked files")
             return False, 0, 0
@@ -318,13 +306,12 @@ def move_hardlinked_files(hardlink_group, dest_base, config, target_reached_lock
         logging.error(f"Error moving hardlinked files: {e}")
         return False, 0, 0
 
-def move_symlink(src, dest_base, config, target_reached_lock, dry_run=False, stop_event=None):
+def move_symlink(src, dest_base, config, dry_run=False, stop_event=None):
     if stop_event and stop_event.is_set():
         return False, 0, 0
 
     cache_path = config['Paths']['CACHE_PATH']
     backing_path = config['Paths']['BACKING_PATH']
-    target_percentage = config['Settings']['TARGET_PERCENTAGE']
     
     rel_path = os.path.relpath(src, cache_path)
     dest = os.path.join(dest_base, rel_path)
@@ -333,11 +320,6 @@ def move_symlink(src, dest_base, config, target_reached_lock, dry_run=False, sto
     try:
         start_time = time()
         
-        with target_reached_lock:
-            current_usage = get_fs_usage(cache_path)
-            if current_usage <= target_percentage:
-                return False, 0, 0
-
         target = os.readlink(src)
         
         if not os.path.isabs(target):
@@ -393,87 +375,104 @@ def move_symlink(src, dest_base, config, target_reached_lock, dry_run=False, sto
         logging.error(f"Error moving symlink {src}: {e}")
         return False, 0, 0
 
-def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=None):
+# label: log name, func/arg: move call, path: file used for ordering, count: files it covers, size: bytes it frees on the cache
+MoveTask = namedtuple('MoveTask', ['label', 'func', 'arg', 'path', 'count', 'size'])
+
+def get_disk_size(path):
+    try:
+        return os.lstat(path).st_blocks * 512
+    except OSError as e:
+        logging.warning(f"Error getting size of {path}: {e}")
+        return 0
+
+def get_bytes_to_free(config):
+    threshold = config['Settings']['THRESHOLD_PERCENTAGE']
+    target = config['Settings']['TARGET_PERCENTAGE']
+    if threshold == 0 and target == 0:
+        return float('inf')
+    usage = shutil.disk_usage(config['Paths']['CACHE_PATH'])
+    return usage.used - usage.total * target / 100
+
+def plan_moves(tasks, bytes_to_free):
+    """Take tasks in order until their sizes add up to bytes_to_free."""
+    planned = []
+    planned_bytes = 0
+    for task in tasks:
+        if planned_bytes >= bytes_to_free:
+            break
+        planned.append(task)
+        planned_bytes += task.size
+    return planned
+
+def build_tasks(files_to_move, config):
     regular_files, hardlink_groups, symlinks = files_to_move
-    if not regular_files and not hardlink_groups and not symlinks:
+    tasks = [MoveTask(src, move_file, src, src, 1, get_disk_size(src)) for src in regular_files]
+    tasks += [
+        MoveTask(f"hardlink_group_{inode}", move_hardlinked_files, group, group[0], len(group), get_disk_size(group[0]))
+        for inode, group in hardlink_groups.items()
+    ]
+    tasks += [MoveTask(f"symlink_{src}", move_symlink, src, src, 1, 0) for src in symlinks]
+
+    if config['Settings'].get('MOVE_ORDER') == 'oldest':
+        tasks.sort(key=lambda task: get_file_mtime(task.path, default=float('inf')))
+        logging.info("Moving files oldest first (MOVE_ORDER: oldest)")
+    return tasks
+
+def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=None):
+    remaining = build_tasks(files_to_move, config)
+    if not remaining:
         return 0, 0, 0, 0
 
-    cache_path = config['Paths']['CACHE_PATH']
     backing_path = config['Paths']['BACKING_PATH']
     max_workers = config['Settings']['MAX_WORKERS']
     target_percentage = config['Settings']['TARGET_PERCENTAGE']
-    
-    target_reached_lock = Lock()
+
     moved_count = 0
     total_bytes_moved = 0
-    total_time = 0
     start_time = time()
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        future_to_file = {
-            executor.submit(
-                move_file, 
-                src, 
-                backing_path, 
-                config,
-                target_reached_lock,
-                dry_run,
-                stop_event
-            ): src for src in regular_files
-        }
-        
-        for inode, group in hardlink_groups.items():
-            future_to_file[
-                executor.submit(
-                    move_hardlinked_files,
-                    group,
-                    backing_path,
-                    config,
-                    target_reached_lock,
-                    dry_run,
-                    stop_event
-                )
-            ] = f"hardlink_group_{inode}"
-
-        for src, target in symlinks.items():
-            future_to_file[
-                executor.submit(
-                    move_symlink,
-                    src,
-                    backing_path,
-                    config,
-                    target_reached_lock,
-                    dry_run,
-                    stop_event
-                )
-            ] = f"symlink_{src}"
-
-        for future in as_completed(future_to_file):
-            if stop_event and stop_event.is_set():
+        while remaining and not (stop_event and stop_event.is_set()):
+            bytes_to_free = get_bytes_to_free(config)
+            if bytes_to_free <= 0:
+                logging.info(f"Target usage of {target_percentage}% reached.")
                 break
 
-            src = future_to_file[future]
-            try:
-                success, bytes_moved, time_taken = future.result()
-                if success:
-                    if isinstance(src, str) and src.startswith("hardlink_group_"):
-                        inode = int(src.split("_")[-1])
-                        moved_count += len(hardlink_groups[inode])
-                    elif isinstance(src, str) and src.startswith("symlink_"):
-                        moved_count += 1
-                    else:
-                        moved_count += 1
-                    total_bytes_moved += bytes_moved
-                    total_time += time_taken
-                    current_usage = get_fs_usage(cache_path)
-                    if current_usage <= target_percentage:
-                        if stop_event:
-                            stop_event.set()
-                        logging.info(f"Target usage of {target_percentage}% reached. Stopping.")
-                        break
+            batch = plan_moves(remaining, bytes_to_free)
+            remaining = remaining[len(batch):]
+            planned_files = sum(task.count for task in batch)
+            planned_bytes = sum(task.size for task in batch)
+            if bytes_to_free == float('inf'):
+                logging.info(f"Planned {planned_files} files ({_format_bytes(planned_bytes)}) to empty the cache")
+            else:
+                logging.info(
+                    f"Planned {planned_files} files ({_format_bytes(planned_bytes)}) "
+                    f"to free {_format_bytes(bytes_to_free)} (target {target_percentage}%)"
+                )
 
-            except Exception as e:
-                logging.error(f"Error processing {src}: {e}")
+            future_to_task = {
+                executor.submit(task.func, task.arg, backing_path, config, dry_run, stop_event): task
+                for task in batch
+            }
+            for future in as_completed(future_to_task):
+                if stop_event and stop_event.is_set():
+                    break
+                task = future_to_task[future]
+                try:
+                    success, bytes_moved, _ = future.result()
+                    if success:
+                        moved_count += task.count
+                        total_bytes_moved += bytes_moved
+                except Exception as e:
+                    logging.error(f"Error processing {task.label}: {e}")
+
+            # Nothing is deleted in a dry run, so usage never changes and another batch would repeat this one
+            if dry_run:
+                break
+
+    stopped = stop_event and stop_event.is_set()
+    if not remaining and not dry_run and not stopped and 0 < get_bytes_to_free(config) < float('inf'):
+        logging.warning(f"No files left to move, but cache usage is still above the {target_percentage}% target")
 
     elapsed_time = time() - start_time
     avg_speed = total_bytes_moved / elapsed_time if elapsed_time > 0 else 0
