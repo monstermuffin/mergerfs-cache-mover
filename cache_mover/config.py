@@ -32,8 +32,11 @@ DEFAULT_CONFIG = {
         'LOG_LEVEL': 'INFO',
         'KEEP_EMPTY_DIRS': False,
         'SKIP_HARDLINKED_FILES': False,
+        'MOVE_ORDER': 'walk',
     }
 }
+
+MOVE_ORDERS = ('walk', 'oldest')
 
 def _parse_bool(value):
     return str(value).lower() == 'true'
@@ -96,6 +99,7 @@ def load_config(config_path=None):
         'LOG_LEVEL': ('Settings', 'LOG_LEVEL', str),
         'KEEP_EMPTY_DIRS': ('Settings', 'KEEP_EMPTY_DIRS', _parse_bool),
         'SKIP_HARDLINKED_FILES': ('Settings', 'SKIP_HARDLINKED_FILES', _parse_bool),
+        'MOVE_ORDER': ('Settings', 'MOVE_ORDER', str),
     }
 
     for env_var, (section, key, *convert) in env_mappings.items():
@@ -109,6 +113,11 @@ def load_config(config_path=None):
         config['Settings']['AUTO_UPDATE'] = False
         config['Settings']['MAX_LOG_SIZE_MB'] = 100
         config['Settings']['BACKUP_COUNT'] = 1
+
+    move_order = str(config['Settings']['MOVE_ORDER'] or '').strip().lower() or 'walk'
+    if move_order not in MOVE_ORDERS:
+        raise ValueError(f"MOVE_ORDER must be one of {', '.join(MOVE_ORDERS)}, not '{move_order}'")
+    config['Settings']['MOVE_ORDER'] = move_order
 
     required_paths = ['CACHE_PATH', 'BACKING_PATH']
     missing_paths = [path for path in required_paths 

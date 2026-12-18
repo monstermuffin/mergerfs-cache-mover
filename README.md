@@ -52,6 +52,7 @@ Copy `config.example.yml` to `config.yml` and set up your `config.yml` with the 
 - `EXCLUDED_DIRS`: Directories to exclude from cache moving operations (see [Excluded Directories](#excluded-directories) for details)
 - `KEEP_EMPTY_DIRS`: Preserve empty directories after moving files (default false)
 - `SKIP_HARDLINKED_FILES`: Skip any file whose link count is greater than 1, leaving it on cache until it becomes the sole remaining hard link (default false)
+- `MOVE_ORDER`: The order files are moved in. `walk` (default) moves them in directory-walk order; `oldest` moves the least recently modified first, so the newest files stay on the cache
 
 > [!WARNING]  
 > This script must be run as root (using sudo) for the following reasons:
@@ -117,6 +118,7 @@ All configuration options can be set via environment variables:
 - `INSTANCE_ID`: Optional unique identifier for running multiple instances (default none)
 - `KEEP_EMPTY_DIRS`: Preserve empty directories after moving files (default false)
 - `SKIP_HARDLINKED_FILES`: Skip any file whose link count is greater than 1 (default false)
+- `MOVE_ORDER`: `walk` (default, directory-walk order) or `oldest` (least recently modified first)
 
 ### Using Config File
 You can optionally mount a `config.yml` into the container as so:
