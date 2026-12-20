@@ -37,7 +37,12 @@ def makedirs_preserve_stats(src_dir, dest_dir): # dir tree perm fix attempt v1.3
     
     for new_dir in reversed(dirs_to_create):
         try:
-            os.makedirs(new_dir, exist_ok=True)
+            try:
+                os.mkdir(new_dir)
+            except FileExistsError:
+                if os.path.isdir(new_dir):
+                    continue
+                raise
             
             try:
                 rel_path = os.path.relpath(new_dir, os.path.dirname(dest_dir))
@@ -46,12 +51,18 @@ def makedirs_preserve_stats(src_dir, dest_dir): # dir tree perm fix attempt v1.3
                 if os.path.exists(src_path):
                     src_stat = os.stat(src_path)
                     os.chown(new_dir, src_stat.st_uid, src_stat.st_gid)
-                    os.chmod(new_dir, src_stat.st_mode)
+                    # Copy mode, timestamps and xattrs too; POSIX ACLs are stored as xattrs on Linux.
+                    try:
+                        shutil.copystat(src_path, new_dir)
+                    except OSError:
+                        # copystat can fail before applying the source mode.
+                        os.chmod(new_dir, stat.S_IMODE(src_stat.st_mode))
+                        raise
                     logging.debug(f"Set permissions on {new_dir} from {src_path}")
                 else:
                     logging.debug(f"Source directory does not exist: {src_path}")
             except (OSError, ValueError) as e:
-                logging.warning(f"Failed to calculate or access source path for {new_dir}: {e}")
+                logging.warning(f"Failed to preserve directory metadata for {new_dir}: {e}")
         except OSError as e:
             logging.error(f"Failed to create or set permissions for {new_dir}: {e}")
             raise
