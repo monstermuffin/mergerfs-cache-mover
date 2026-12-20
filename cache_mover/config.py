@@ -2,6 +2,9 @@ import os
 import copy
 import yaml
 import logging
+import math
+
+SECONDS_PER_DAY = 86400
 
 HARDCODED_EXCLUSIONS = [
     'snapraid',
@@ -19,6 +22,7 @@ DEFAULT_CONFIG = {
         'AUTO_UPDATE': False,
         'THRESHOLD_PERCENTAGE': 70,
         'TARGET_PERCENTAGE': 25,
+        'AGE_THRESHOLD_DAYS': 0,
         'MAX_WORKERS': 8,
         'MAX_LOG_SIZE_MB': 100,
         'BACKUP_COUNT': 1,
@@ -86,6 +90,7 @@ def load_config(config_path=None):
         'LOG_PATH': ('Paths', 'LOG_PATH'),
         'THRESHOLD_PERCENTAGE': ('Settings', 'THRESHOLD_PERCENTAGE', float),
         'TARGET_PERCENTAGE': ('Settings', 'TARGET_PERCENTAGE', float),
+        'AGE_THRESHOLD_DAYS': ('Settings', 'AGE_THRESHOLD_DAYS', str),
         'MAX_WORKERS': ('Settings', 'MAX_WORKERS', int),
         'MAX_LOG_SIZE_MB': ('Settings', 'MAX_LOG_SIZE_MB', int),
         'BACKUP_COUNT': ('Settings', 'BACKUP_COUNT', int),
@@ -119,6 +124,16 @@ def load_config(config_path=None):
         raise ValueError(f"MOVE_ORDER must be one of {', '.join(MOVE_ORDERS)}, not '{move_order}'")
     config['Settings']['MOVE_ORDER'] = move_order
 
+    age = config['Settings']['AGE_THRESHOLD_DAYS']
+    age_error = "AGE_THRESHOLD_DAYS must be a finite, non-negative number of days"
+    try:
+        age_days = float(str(age))
+    except ValueError:
+        raise ValueError(age_error) from None
+    if age_days < 0 or not math.isfinite(age_days * SECONDS_PER_DAY):
+        raise ValueError(age_error)
+    config['Settings']['AGE_THRESHOLD_DAYS'] = age_days
+
     required_paths = ['CACHE_PATH', 'BACKING_PATH']
     missing_paths = [path for path in required_paths 
                     if not config['Paths'].get(path)]
@@ -135,4 +150,4 @@ def load_config(config_path=None):
     elif threshold <= target:
         raise ValueError("THRESHOLD_PERCENTAGE must be greater than TARGET_PERCENTAGE (or both must be 0 to empty cache completely)")
 
-    return config 
+    return config
