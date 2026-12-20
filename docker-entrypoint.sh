@@ -21,8 +21,8 @@ SCHEDULE=${SCHEDULE:-$SCHEDULE_FROM_CONFIG}
     printf 'export PATH=%q\n' "$PATH"
     if [[ -v POST_MOVE_COMMAND ]]; then
         printf 'export POST_MOVE_COMMAND=%q\n' "$POST_MOVE_COMMAND"
-    fi > /run/cache-mover-hook.env
-)
+    fi
+) > /run/cache-mover-hook.env
 ( unset POST_MOVE_COMMAND; printenv | grep -v "no_proxy" ) > /etc/environment
 
 echo "$SCHEDULE BASH_ENV=/run/cache-mover-hook.env /bin/bash -c 'exec /usr/local/bin/python /app/cache-mover.py --console-log' >> /proc/1/fd/1 2>&1" > /etc/cron.d/cache-mover
