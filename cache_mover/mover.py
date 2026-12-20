@@ -4,12 +4,19 @@ import logging
 import stat
 import secrets
 import string
+from enum import Enum, auto
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from threading import Lock, Event
+from threading import Lock
 from time import time
 
 from .filesystem import get_fs_usage, get_fs_free_space, _format_bytes
 from .hardlink_manager import create_hardlink_safe
+
+class MoveOutcome(Enum):
+    MOVED = auto()
+    SKIPPED = auto()
+    FAILED = auto()
+
 
 def generate_temp_filename(original_path):
     dir_name = os.path.dirname(original_path)
@@ -58,7 +65,7 @@ def makedirs_preserve_stats(src_dir, dest_dir): # dir tree perm fix attempt v1.3
 
 def move_file(src, dest_base, config, target_reached_lock, dry_run=False, stop_event=None):
     if stop_event and stop_event.is_set():
-        return False, 0, 0
+        return MoveOutcome.SKIPPED, 0
 
     cache_path = config['Paths']['CACHE_PATH']
     backing_path = config['Paths']['BACKING_PATH']
@@ -70,12 +77,11 @@ def move_file(src, dest_base, config, target_reached_lock, dry_run=False, stop_e
 
     try:
         file_size = os.path.getsize(src)
-        start_time = time()
         
         with target_reached_lock:
             current_usage = get_fs_usage(cache_path)
             if current_usage <= target_percentage:
-                return False, 0, 0
+                return MoveOutcome.SKIPPED, 0
 
         src_stat = os.stat(src)
         logging.debug(f"Source file {src} permissions: mode={oct(stat.S_IMODE(src_stat.st_mode))}, uid={src_stat.st_uid}, gid={src_stat.st_gid}")
@@ -85,7 +91,7 @@ def move_file(src, dest_base, config, target_reached_lock, dry_run=False, stop_e
 
         if not dry_run and get_fs_free_space(backing_path) < file_size:
             logging.error(f"Not enough space in backing storage for {src}")
-            return False, 0, 0
+            return MoveOutcome.FAILED, 0
 
         if not dry_run:
             temp_dest = generate_temp_filename(dest)
@@ -113,7 +119,7 @@ def move_file(src, dest_base, config, target_reached_lock, dry_run=False, stop_e
                         os.remove(temp_dest)
                     except OSError:
                         pass
-                    return False, 0, 0
+                    return MoveOutcome.FAILED, 0
                 
                 # Mark source as deleted before final rename to prevent duplicates on crash
                 src_deleted = src + ".deleted." + secrets.token_hex(3)
@@ -127,7 +133,7 @@ def move_file(src, dest_base, config, target_reached_lock, dry_run=False, stop_e
                     logging.error(f"Failed to rename temp to dest: {e}")
                     os.rename(src_deleted, src)
                     os.remove(temp_dest)
-                    return False, 0, 0
+                    return MoveOutcome.FAILED, 0
                 
                 try:
                     os.remove(src_deleted)
@@ -147,10 +153,7 @@ def move_file(src, dest_base, config, target_reached_lock, dry_run=False, stop_e
                         os.rename(src_deleted, src)
                     except OSError:
                         pass
-                return False, 0, 0
-
-        end_time = time()
-        time_taken = end_time - start_time
+                return MoveOutcome.FAILED, 0
 
         log_record = logging.LogRecord(
             name='cache_mover',
@@ -166,14 +169,14 @@ def move_file(src, dest_base, config, target_reached_lock, dry_run=False, stop_e
         log_record.file_move = True
         logging.getLogger().handle(log_record)
 
-        return True, file_size, time_taken
+        return MoveOutcome.MOVED, file_size
     except (OSError, IOError) as e:
         logging.error(f"Error moving file {src}: {e}")
-        return False, 0, 0
+        return MoveOutcome.FAILED, 0
 
 def move_hardlinked_files(hardlink_group, dest_base, config, target_reached_lock, dry_run=False, stop_event=None):
     if stop_event and stop_event.is_set():
-        return False, 0, 0
+        return MoveOutcome.SKIPPED, 0
 
     cache_path = config['Paths']['CACHE_PATH']
     backing_path = config['Paths']['BACKING_PATH']
@@ -182,16 +185,15 @@ def move_hardlinked_files(hardlink_group, dest_base, config, target_reached_lock
     try:
         src_first = hardlink_group[0]
         file_size = os.path.getsize(src_first)
-        start_time = time()
         
         with target_reached_lock:
             current_usage = get_fs_usage(cache_path)
             if current_usage <= target_percentage:
-                return False, 0, 0
+                return MoveOutcome.SKIPPED, 0
 
         if not dry_run and get_fs_free_space(backing_path) < file_size:
             logging.error(f"Not enough space in backing storage for hardlinked files")
-            return False, 0, 0
+            return MoveOutcome.FAILED, 0
 
         src_stat = os.stat(src_first)
         first_dest_final = os.path.join(dest_base, os.path.relpath(hardlink_group[0], cache_path))
@@ -224,7 +226,7 @@ def move_hardlinked_files(hardlink_group, dest_base, config, target_reached_lock
                             os.remove(first_temp_dest)
                         except OSError:
                             pass
-                        return False, 0, 0
+                        return MoveOutcome.FAILED, 0
                     
                     # Mark first source as deleted before final rename to prevent duplicates
                     src_deleted_marker = src + ".deleted." + secrets.token_hex(3)
@@ -238,15 +240,15 @@ def move_hardlinked_files(hardlink_group, dest_base, config, target_reached_lock
                         logging.error(f"Failed to rename temp to dest for hardlink: {e}")
                         os.rename(src_deleted_marker, src)
                         os.remove(first_temp_dest)
-                        return False, 0, 0
+                        return MoveOutcome.FAILED, 0
                 else:
                     try:
                         if not create_hardlink_safe(first_dest_final, dest, backing_path):
                             logging.error(f"Failed to create hardlink for {src}")
-                            return False, 0, 0
+                            return MoveOutcome.FAILED, 0
                     except Exception as e:
                         logging.error(f"Exception creating hardlink for {src}: {e}")
-                        return False, 0, 0
+                        return MoveOutcome.FAILED, 0
 
         if not dry_run:
             if os.path.getsize(first_dest_final) == file_size:
@@ -273,7 +275,7 @@ def move_hardlinked_files(hardlink_group, dest_base, config, target_reached_lock
                                 os.remove(dest_file)
                             except OSError:
                                 pass
-                        return False, 0, 0
+                        return MoveOutcome.FAILED, 0
                 
                 for marker in deleted_markers:
                     try:
@@ -294,10 +296,7 @@ def move_hardlinked_files(hardlink_group, dest_base, config, target_reached_lock
                         os.rename(src_deleted_marker, original)
                     except OSError:
                         pass
-                return False, 0, 0
-
-        end_time = time()
-        time_taken = end_time - start_time
+                return MoveOutcome.FAILED, 0
 
         log_record = logging.LogRecord(
             name='cache_mover',
@@ -313,14 +312,14 @@ def move_hardlinked_files(hardlink_group, dest_base, config, target_reached_lock
         log_record.file_move = True
         logging.getLogger().handle(log_record)
 
-        return True, file_size, time_taken
+        return MoveOutcome.MOVED, file_size
     except (OSError, IOError) as e:
         logging.error(f"Error moving hardlinked files: {e}")
-        return False, 0, 0
+        return MoveOutcome.FAILED, 0
 
 def move_symlink(src, dest_base, config, target_reached_lock, dry_run=False, stop_event=None):
     if stop_event and stop_event.is_set():
-        return False, 0, 0
+        return MoveOutcome.SKIPPED, 0
 
     cache_path = config['Paths']['CACHE_PATH']
     backing_path = config['Paths']['BACKING_PATH']
@@ -331,12 +330,11 @@ def move_symlink(src, dest_base, config, target_reached_lock, dry_run=False, sto
     dest_dir = os.path.dirname(dest)
 
     try:
-        start_time = time()
         
         with target_reached_lock:
             current_usage = get_fs_usage(cache_path)
             if current_usage <= target_percentage:
-                return False, 0, 0
+                return MoveOutcome.SKIPPED, 0
 
         target = os.readlink(src)
         
@@ -369,10 +367,7 @@ def move_symlink(src, dest_base, config, target_reached_lock, dry_run=False, sto
                         os.remove(dest)
                     except OSError:
                         pass
-                return False, 0, 0
-
-        end_time = time()
-        time_taken = end_time - start_time
+                return MoveOutcome.FAILED, 0
 
         log_record = logging.LogRecord(
             name='cache_mover',
@@ -388,15 +383,15 @@ def move_symlink(src, dest_base, config, target_reached_lock, dry_run=False, sto
         log_record.file_move = True
         logging.getLogger().handle(log_record)
 
-        return True, 0, time_taken
+        return MoveOutcome.MOVED, 0
     except (OSError, IOError) as e:
         logging.error(f"Error moving symlink {src}: {e}")
-        return False, 0, 0
+        return MoveOutcome.FAILED, 0
 
 def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=None):
     regular_files, hardlink_groups, symlinks = files_to_move
     if not regular_files and not hardlink_groups and not symlinks:
-        return 0, 0, 0, 0
+        return 0, 0, 0, 0, 0
 
     cache_path = config['Paths']['CACHE_PATH']
     backing_path = config['Paths']['BACKING_PATH']
@@ -404,9 +399,10 @@ def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=Non
     target_percentage = config['Settings']['TARGET_PERCENTAGE']
     
     target_reached_lock = Lock()
+    target_reached = False
     moved_count = 0
     total_bytes_moved = 0
-    total_time = 0
+    failed_moves = 0
     start_time = time()
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -419,7 +415,7 @@ def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=Non
                 target_reached_lock,
                 dry_run,
                 stop_event
-            ): src for src in regular_files
+            ): (src, 1) for src in regular_files
         }
         
         for inode, group in hardlink_groups.items():
@@ -433,9 +429,9 @@ def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=Non
                     dry_run,
                     stop_event
                 )
-            ] = f"hardlink_group_{inode}"
+            ] = (f"hardlink_group_{inode}", len(group))
 
-        for src, target in symlinks.items():
+        for src in symlinks:
             future_to_file[
                 executor.submit(
                     move_symlink,
@@ -446,34 +442,28 @@ def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=Non
                     dry_run,
                     stop_event
                 )
-            ] = f"symlink_{src}"
+            ] = (src, 1)
 
         for future in as_completed(future_to_file):
-            if stop_event and stop_event.is_set():
-                break
+            if future.cancelled():
+                continue
 
-            src = future_to_file[future]
+            src, file_count = future_to_file[future]
             try:
-                success, bytes_moved, time_taken = future.result()
-                if success:
-                    if isinstance(src, str) and src.startswith("hardlink_group_"):
-                        inode = int(src.split("_")[-1])
-                        moved_count += len(hardlink_groups[inode])
-                    elif isinstance(src, str) and src.startswith("symlink_"):
-                        moved_count += 1
-                    else:
-                        moved_count += 1
+                outcome, bytes_moved = future.result()
+                if outcome is MoveOutcome.MOVED:
+                    moved_count += file_count
                     total_bytes_moved += bytes_moved
-                    total_time += time_taken
-                    current_usage = get_fs_usage(cache_path)
-                    if current_usage <= target_percentage:
-                        if stop_event:
-                            stop_event.set()
+                    if not target_reached and get_fs_usage(cache_path) <= target_percentage:
+                        target_reached = True
+                        for pending in future_to_file:
+                            pending.cancel()
                         logging.info(f"Target usage of {target_percentage}% reached. Stopping.")
-                        break
-
+                elif outcome is MoveOutcome.FAILED:
+                    failed_moves += 1
             except Exception as e:
                 logging.error(f"Error processing {src}: {e}")
+                failed_moves += 1
 
     elapsed_time = time() - start_time
     avg_speed = total_bytes_moved / elapsed_time if elapsed_time > 0 else 0
@@ -486,4 +476,4 @@ def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=Non
             f"in {elapsed_time:.1f}s ({mb_per_second:.2f} MB/s)"
         )
 
-    return moved_count, total_bytes_moved, elapsed_time, avg_speed
+    return moved_count, total_bytes_moved, elapsed_time, avg_speed, failed_moves

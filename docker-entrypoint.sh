@@ -15,9 +15,16 @@ except:
 
 SCHEDULE=${SCHEDULE:-$SCHEDULE_FROM_CONFIG}
 
-printenv | grep -v "no_proxy" > /etc/environment
+# Preserve the JSON value through cron without PAM's environment-file parsing.
+(
+    umask 077
+    if [[ -v POST_MOVE_COMMAND ]]; then
+        printf 'export POST_MOVE_COMMAND=%q\n' "$POST_MOVE_COMMAND"
+    fi > /run/cache-mover-hook.env
+)
+( unset POST_MOVE_COMMAND; printenv | grep -v "no_proxy" ) > /etc/environment
 
-echo "$SCHEDULE BASH_ENV=/etc/environment /usr/local/bin/python /app/cache-mover.py --console-log >> /proc/1/fd/1 2>&1" > /etc/cron.d/cache-mover
+echo "$SCHEDULE BASH_ENV=/run/cache-mover-hook.env /bin/bash -c 'exec /usr/local/bin/python /app/cache-mover.py --console-log' >> /proc/1/fd/1 2>&1" > /etc/cron.d/cache-mover
 echo "" >> /etc/cron.d/cache-mover
 chmod 0644 /etc/cron.d/cache-mover
 

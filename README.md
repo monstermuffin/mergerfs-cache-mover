@@ -117,6 +117,33 @@ All configuration options can be set via environment variables:
 - `INSTANCE_ID`: Optional unique identifier for running multiple instances (default none)
 - `KEEP_EMPTY_DIRS`: Preserve empty directories after moving files (default false)
 - `SKIP_HARDLINKED_FILES`: Skip any file whose link count is greater than 1 (default false)
+- `POST_MOVE_COMMAND`: Optional post-move command as a JSON array of strings (default `[]`).
+
+### Post-move command
+
+Set `POST_MOVE_COMMAND` to run a command once after a run moves at least one file or link, finishes its move workers and optional empty-directory cleanup, and encounters no move failures.
+
+```yaml
+Settings:
+  POST_MOVE_COMMAND: ["snapraid", "sync"]
+```
+
+The first item is the executable, found by absolute path or on the mover's `PATH`. Each subsequent item is a separate argument. The mover executes the list directly. For a shell script, use an executable script with a shebang or explicitly list the interpreter, for example `["/bin/sh", "/hooks/after-move.sh"]`.
+
+In Docker, install the executable or interpreter in the container and mount any scripts, configuration, and data they need. For example, add the following to the mover service to run a mounted script on startup runs and scheduled runs.
+
+```yaml
+environment:
+  POST_MOVE_COMMAND: '["/bin/sh", "/hooks/after-move.sh", "argument with spaces"]'
+volumes:
+  - ./after-move.sh:/hooks/after-move.sh:ro
+```
+
+The environment setting overrides the YAML setting. Use `[]` or an empty environment value to disable the hook.
+
+Dry runs, runs with no moves, and runs interrupted before the hook skip it. Reaching the usage target is normal and still allows the hook. Any failed move attempt skips the hook, even if other moves succeeded. The mover logs that skip and retains its ordinary move reporting.
+
+The mover waits for the command and inherits its output streams. A launch error, nonzero exit status, or interruption during the hook is reported as a run error and produces a nonzero exit status. Completed moves stay in backing storage. A later no-op run will not retry the hook.
 
 ### Using Config File
 You can optionally mount a `config.yml` into the container as so:

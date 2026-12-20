@@ -45,7 +45,7 @@ class CleanupManager:
             f"  - {len(symlinks)} symbolic links"
         )
         
-        moved_count, total_bytes, elapsed_time, avg_speed = move_files_concurrently(
+        moved_count, total_bytes, elapsed_time, avg_speed, failed_moves = move_files_concurrently(
             files_to_move,
             self.config,
             self.dry_run,
@@ -65,7 +65,7 @@ class CleanupManager:
                     logging.info(f"Removed {removed_dirs} empty directories")
 
         final_usage = get_fs_usage(self.cache_path)
-        return moved_count, final_usage, total_bytes, elapsed_time, avg_speed
+        return moved_count, final_usage, total_bytes, elapsed_time, avg_speed, failed_moves
 
     def stop(self):
         self.stop_event.set() 
