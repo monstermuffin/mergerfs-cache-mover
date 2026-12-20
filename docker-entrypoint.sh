@@ -18,6 +18,7 @@ SCHEDULE=${SCHEDULE:-$SCHEDULE_FROM_CONFIG}
 # Preserve the JSON value through cron without PAM's environment-file parsing.
 (
     umask 077
+    printf 'export PATH=%q\n' "$PATH"
     if [[ -v POST_MOVE_COMMAND ]]; then
         printf 'export POST_MOVE_COMMAND=%q\n' "$POST_MOVE_COMMAND"
     fi > /run/cache-mover-hook.env
