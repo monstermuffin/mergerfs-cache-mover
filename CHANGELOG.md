@@ -1,3 +1,8 @@
+### v1.4.4 - 2026-12-04
+- Added `MOVE_ORDER` option to choose the order files are moved in: `walk` (default, directory-walk order) or `oldest` (least recently modified first, so the newest files stay on the cache).
+- Plan moves using estimated allocated space, so concurrent workers share one plan for reaching `TARGET_PERCENTAGE`. After each batch, check actual usage and plan more moves if needed.
+- `--dry-run` previews the initial plan. Actual moves depend on space reclaimed and available space on the backing storage.
+
 ### v1.4.3 - 2026-07-03
 - Added `SKIP_HARDLINKED_FILES` option to skip files with a link count greater than 1. [Issue #75](https://github.com/monstermuffin/mergerfs-cache-mover/issues/75).
 

@@ -59,7 +59,6 @@ class PostMoveCommandTests(unittest.TestCase):
             patch.object(sys, "argv", ["cache-mover.py", "--config", str(self.config_path), *args]),
             patch.object(cli, "display_art"),
             patch.object(cli, "setup_logging"),
-            patch.object(cli, "is_script_running", return_value=(False, [])),
             patch.object(cli.signal, "signal"),
         ):
             cli.main()
@@ -114,8 +113,7 @@ class PostMoveCommandTests(unittest.TestCase):
         (self.cache / "second").write_text("second")
         self.config_path.write_text(yaml.safe_dump(self.config))
         config = load_config(self.config_path)
-        # Let the first worker move and report the target met to all later checks.
-        with patch("cache_mover.mover.get_fs_usage", side_effect=[50, 0, 0]):
+        with patch("cache_mover.mover.get_bytes_to_free", side_effect=[1, 0]):
             moved, _, _, _, failed = move_files_concurrently(
                 ([str(self.cache / "first"), str(self.cache / "second")], {}, {}), config
             )
@@ -125,8 +123,8 @@ class PostMoveCommandTests(unittest.TestCase):
         (self.cache / "first").write_text("first")
         original_cleanup = cli.CleanupManager.run_cleanup
 
-        def interrupt_after_move(manager):
-            result = original_cleanup(manager)
+        def interrupt_after_move(manager, *, age_only=False):
+            result = original_cleanup(manager, age_only=age_only)
             cli.signal.signal.call_args_list[0].args[1](signal.SIGINT, None)
             return result
 

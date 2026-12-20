@@ -3,6 +3,9 @@ import copy
 import json
 import yaml
 import logging
+import math
+
+SECONDS_PER_DAY = 86400
 
 HARDCODED_EXCLUSIONS = [
     'snapraid',
@@ -20,6 +23,7 @@ DEFAULT_CONFIG = {
         'AUTO_UPDATE': False,
         'THRESHOLD_PERCENTAGE': 70,
         'TARGET_PERCENTAGE': 25,
+        'AGE_THRESHOLD_DAYS': 0,
         'MAX_WORKERS': 8,
         'MAX_LOG_SIZE_MB': 100,
         'BACKUP_COUNT': 1,
@@ -33,9 +37,12 @@ DEFAULT_CONFIG = {
         'LOG_LEVEL': 'INFO',
         'KEEP_EMPTY_DIRS': False,
         'SKIP_HARDLINKED_FILES': False,
+        'MOVE_ORDER': 'walk',
         'POST_MOVE_COMMAND': [],
     }
 }
+
+MOVE_ORDERS = ('walk', 'oldest')
 
 def _parse_bool(value):
     return str(value).lower() == 'true'
@@ -85,6 +92,7 @@ def load_config(config_path=None):
         'LOG_PATH': ('Paths', 'LOG_PATH'),
         'THRESHOLD_PERCENTAGE': ('Settings', 'THRESHOLD_PERCENTAGE', float),
         'TARGET_PERCENTAGE': ('Settings', 'TARGET_PERCENTAGE', float),
+        'AGE_THRESHOLD_DAYS': ('Settings', 'AGE_THRESHOLD_DAYS', str),
         'MAX_WORKERS': ('Settings', 'MAX_WORKERS', int),
         'MAX_LOG_SIZE_MB': ('Settings', 'MAX_LOG_SIZE_MB', int),
         'BACKUP_COUNT': ('Settings', 'BACKUP_COUNT', int),
@@ -98,6 +106,7 @@ def load_config(config_path=None):
         'LOG_LEVEL': ('Settings', 'LOG_LEVEL', str),
         'KEEP_EMPTY_DIRS': ('Settings', 'KEEP_EMPTY_DIRS', _parse_bool),
         'SKIP_HARDLINKED_FILES': ('Settings', 'SKIP_HARDLINKED_FILES', _parse_bool),
+        'MOVE_ORDER': ('Settings', 'MOVE_ORDER', str),
     }
 
     for env_var, (section, key, *convert) in env_mappings.items():
@@ -125,6 +134,21 @@ def load_config(config_path=None):
         config['Settings']['AUTO_UPDATE'] = False
         config['Settings']['MAX_LOG_SIZE_MB'] = 100
         config['Settings']['BACKUP_COUNT'] = 1
+
+    move_order = str(config['Settings']['MOVE_ORDER'] or '').strip().lower() or 'walk'
+    if move_order not in MOVE_ORDERS:
+        raise ValueError(f"MOVE_ORDER must be one of {', '.join(MOVE_ORDERS)}, not '{move_order}'")
+    config['Settings']['MOVE_ORDER'] = move_order
+
+    age = config['Settings']['AGE_THRESHOLD_DAYS']
+    age_error = "AGE_THRESHOLD_DAYS must be a finite, non-negative number of days"
+    try:
+        age_days = float(str(age))
+    except ValueError:
+        raise ValueError(age_error) from None
+    if age_days < 0 or not math.isfinite(age_days * SECONDS_PER_DAY):
+        raise ValueError(age_error)
+    config['Settings']['AGE_THRESHOLD_DAYS'] = age_days
 
     required_paths = ['CACHE_PATH', 'BACKING_PATH']
     missing_paths = [path for path in required_paths 

@@ -2,7 +2,6 @@ import os
 import shutil
 import stat
 import logging
-import psutil
 from collections import defaultdict
 
 def get_fs_usage(path):
@@ -40,23 +39,21 @@ def is_excluded(path, excluded_dirs):
     
     return False
 
-def get_file_inode(path):
+def get_file_mtime(path, default=None):
     try:
-        return os.stat(path).st_ino
+        return os.lstat(path).st_mtime
     except (OSError, IOError) as e:
-        logging.warning(f"Error getting inode for {path}: {e}")
-        return None
+        logging.warning(f"Error getting mtime for {path}: {e}")
+        return default
 
 def get_hardlink_groups(files):
     hardlink_groups = defaultdict(list)
     
     for file_path in files:
         try:
-            inode = get_file_inode(file_path)
-            if inode is not None:
-                nlink = os.stat(file_path).st_nlink
-                if nlink > 1:
-                    hardlink_groups[inode].append(file_path)
+            file_stat = os.stat(file_path)
+            if file_stat.st_nlink > 1:
+                hardlink_groups[file_stat.st_dev, file_stat.st_ino].append(file_path)
         except (OSError, IOError) as e:
             logging.warning(f"Error processing hardlink for {file_path}: {e}")
             continue
@@ -72,7 +69,7 @@ def is_symlink(path):
         logging.warning(f"Error checking symlink for {path}: {e}")
         return False, None
 
-def gather_files_to_move(config):
+def gather_files_to_move(config, *, mtime_cutoff=None):
     cache_path = config['Paths']['CACHE_PATH']
     excluded_dirs = config['Settings']['EXCLUDED_DIRS']
     files_to_move = []
@@ -107,6 +104,14 @@ def gather_files_to_move(config):
     hardlinked_files = set(f for group in hardlink_groups.values() for f in group)
     regular_files = [f for f in files_to_move if f not in hardlinked_files]
 
+    if mtime_cutoff is not None:
+        def is_old_enough(path):
+            return get_file_mtime(path, default=float('inf')) <= mtime_cutoff
+
+        regular_files = [path for path in regular_files if is_old_enough(path)]
+        hardlink_groups = {key: group for key, group in hardlink_groups.items() if is_old_enough(group[0])}
+        symlinks = {path: target for path, target in symlinks.items() if is_old_enough(path)}
+
     return regular_files, hardlink_groups, symlinks
 
 def remove_empty_dirs(path, excluded_dirs, dry_run=False):
@@ -130,67 +135,3 @@ def remove_empty_dirs(path, excluded_dirs, dry_run=False):
                 logging.warning(f"Error removing directory {dir_path}: {e}")
                 
     return removed
-
-def is_script_running(instance_id=None):
-    current_process = psutil.Process()
-    current_script = os.path.abspath(__file__)
-    script_name = os.path.basename(current_script)
-    
-    # set instance_id env var for process
-    if instance_id:
-        os.environ['CACHE_MOVER_INSTANCE_ID'] = instance_id
-    
-    if os.environ.get('DOCKER_CONTAINER'):
-        container_processes = [p for p in psutil.process_iter(['pid', 'name', 'cmdline', 'environ']) 
-                             if p.pid != current_process.pid]
-        running_instances = []
-        
-        for process in container_processes:
-            try:
-                if process.name() == 'python' or process.name() == 'python3':
-                    cmdline = process.cmdline()
-                    if len(cmdline) >= 2 and script_name in cmdline[-1]:
-                        if not is_child_process(current_process, process):
-                            # block same instance_id
-                            if instance_id:
-                                try:
-                                    proc_env = process.environ()
-                                    proc_instance_id = proc_env.get('CACHE_MOVER_INSTANCE_ID')
-                                    if proc_instance_id == instance_id:
-                                        running_instances.append(f"{' '.join(cmdline)} [instance: {instance_id}]")
-                                except (psutil.AccessDenied, psutil.NoSuchProcess):
-                                    pass
-                            else:
-                                running_instances.append(' '.join(cmdline))
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                continue
-                
-        return bool(running_instances), running_instances
-    
-    for process in psutil.process_iter(['pid', 'name', 'cmdline', 'environ']):
-        if process.pid != current_process.pid:
-            try:
-                if process.name() == 'python' or process.name() == 'python3':
-                    cmdline = process.cmdline()
-                    if len(cmdline) >= 2 and script_name in cmdline[-1]:
-                        if not is_child_process(current_process, process):
-                            # block same instance_id
-                            if instance_id:
-                                try:
-                                    proc_env = process.environ()
-                                    proc_instance_id = proc_env.get('CACHE_MOVER_INSTANCE_ID')
-                                    if proc_instance_id == instance_id:
-                                        return True, [f"{' '.join(cmdline)} [instance: {instance_id}]"]
-                                except (psutil.AccessDenied, psutil.NoSuchProcess):
-                                    pass
-                            else:
-                                return True, [' '.join(cmdline)]
-            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                pass
-    return False, []
-
-def is_child_process(parent, child):
-    try:
-        return child.ppid() == parent.pid
-    except psutil.NoSuchProcess:
-        return False 
