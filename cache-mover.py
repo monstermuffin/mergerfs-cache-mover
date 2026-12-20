@@ -11,6 +11,7 @@ from cache_mover.instance_lock import InstanceAlreadyRunning, acquire_instance_l
 from cache_mover.updater import auto_update
 from cache_mover.notifications import NotificationManager
 from cache_mover.cleanup import CleanupManager
+from cache_mover.hook import run_post_move_command
 from cache_mover.temp_file_cleanup import cleanup_orphaned_temp_files
 
 def display_art():
@@ -86,7 +87,7 @@ def run_mover(config, dry_run, logger):
             sys.exit(0)
 
         def signal_handler(signum, frame):
-            logger.info("Received signal to stop, finishing current operations...")
+            logger.info("Received signal to stop")
             cleanup_mgr.stop()
         signal.signal(signal.SIGINT, signal_handler)
         signal.signal(signal.SIGTERM, signal_handler)
@@ -94,7 +95,14 @@ def run_mover(config, dry_run, logger):
         result = cleanup_mgr.run_cleanup(age_only=age_only)
         if not dry_run:
             if result:
-                moved_count, final_usage, total_bytes, elapsed_time, avg_speed = result
+                moved_count, final_usage, total_bytes, elapsed_time, avg_speed, failed_moves = result
+                command = config['Settings']['POST_MOVE_COMMAND']
+                if command and cleanup_mgr.stop_event.is_set():
+                    logger.info("Skipping post-move command because the move was interrupted")
+                elif command and failed_moves:
+                    logger.warning("Skipping post-move command because %d move operations failed", failed_moves)
+                elif command and moved_count:
+                    run_post_move_command(command, cleanup_mgr.stop_event)
                 notification_mgr.notify_completion(
                     moved_count=moved_count,
                     final_usage=final_usage,

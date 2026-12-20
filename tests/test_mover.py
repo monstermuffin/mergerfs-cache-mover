@@ -84,10 +84,10 @@ class MoverTests(unittest.TestCase):
         self.config["Settings"]["MOVE_ORDER"] = "oldest"
         with patch.object(mover, "get_bytes_to_free", return_value=1) as bytes_to_free:
             with self.assertLogs(level="INFO") as logs:
-                count, size, _, _ = mover.move_files_concurrently(
+                count, size, _, _, failures = mover.move_files_concurrently(
                     ([recent, old], {}, {}), self.config, dry_run=True
                 )
-        self.assertEqual((count, size), (1, 4096))
+        self.assertEqual((count, size, failures), (1, 4096, 0))
         self.assertTrue(any(record.msg.startswith("Would move") and record.src == old
                             for record in logs.records if hasattr(record, "src")))
         bytes_to_free.assert_called_once()
@@ -98,7 +98,7 @@ class MoverTests(unittest.TestCase):
         failed = self.make_file("failed", 100)
         second = self.make_file("second", 200)
         third = self.make_file("third", 300)
-        with patch.object(mover, "move_file", side_effect=[OSError("copy failed"), (True, 4096, 0)]) as move:
+        with patch.object(mover, "move_file", side_effect=[OSError("copy failed"), (mover.MoveOutcome.MOVED, 4096)]) as move:
             with patch.object(mover, "get_bytes_to_free", side_effect=[1, 1, 0]):
                 with self.assertLogs(level="ERROR"):
                     result = mover.move_files_concurrently(([failed, second, third], {}, {}), self.config)
@@ -110,7 +110,7 @@ class MoverTests(unittest.TestCase):
         with patch.object(mover, "get_fs_free_space", return_value=4095):
             with self.assertLogs(level="ERROR"):
                 result = mover.move_file(src, str(self.backing), self.config)
-        self.assertEqual(result, (False, 0, 0))
+        self.assertEqual(result, (mover.MoveOutcome.FAILED, 0))
         self.assertTrue(Path(src).exists())
         self.assertEqual(list(self.backing.iterdir()), [])
 

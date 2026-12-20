@@ -1,5 +1,6 @@
 import os
 import copy
+import json
 import yaml
 import logging
 import math
@@ -37,6 +38,7 @@ DEFAULT_CONFIG = {
         'KEEP_EMPTY_DIRS': False,
         'SKIP_HARDLINKED_FILES': False,
         'MOVE_ORDER': 'walk',
+        'POST_MOVE_COMMAND': [],
     }
 }
 
@@ -113,6 +115,20 @@ def load_config(config_path=None):
             if convert:
                 env_value = convert[0](env_value)
             config[section][key] = env_value
+
+    command = config['Settings']['POST_MOVE_COMMAND']
+    command_env = os.environ.get('POST_MOVE_COMMAND')
+    if command_env is not None:
+        try:
+            command = json.loads(command_env) if command_env.strip() else []
+        except ValueError as e:
+            raise ValueError("POST_MOVE_COMMAND environment variable must be a JSON array") from e
+
+    if (not isinstance(command, list)
+            or any(not isinstance(arg, str) or '\0' in arg for arg in command)
+            or (command and not command[0].strip())):
+        raise ValueError("POST_MOVE_COMMAND must be a list of strings with a non-empty executable, or []")
+    config['Settings']['POST_MOVE_COMMAND'] = command
 
     if os.environ.get('DOCKER_CONTAINER'):
         config['Settings']['AUTO_UPDATE'] = False
