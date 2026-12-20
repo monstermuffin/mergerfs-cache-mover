@@ -507,15 +507,14 @@ If enabled the script checks for updates at runtime from the GitHub and automati
 > Auto-update only pulls updated Python files, it does not update pip dependencies. If a new version adds new dependencies, re-run `venv/bin/pip install -r requirements.txt` manually after the update, or check the changelog for dependency changes.
 
 ### Multiple Instances
-By default, the script prevents multiple instances from running concurrently to avoid conflicts. However, if you you require multiple instances for any reason, you can use the `INSTANCE_ID` setting.
+By default, the script prevents overlapping runs under the same user, including scheduled runs, manual runs, and dry runs. Set `INSTANCE_ID` to allow named instances to run concurrently.
 
-When `INSTANCE_ID` is set, only instances with the **same** ID will block each other, allowing instances with different IDs to run simultaneously.
+Two runs with different IDs can run simultaneously. A run without an ID blocks all other runs and can only start when no other run is active.
+
+The mover creates a private lock directory at `/var/tmp/mergerfs-cache-mover-<uid>`. Use the same account for scheduled and manual runs and run both inside the same container for Docker deployments. Lock files stay in place so all runs use the same files. The OS releases the locks when the process exits, even after a crash. Leave the directory and its files in place while any mover runs are active.
 
 > [!WARNING]  
 > When using multiple instances, ensure your schedules don't overlap if they share storage paths. For example, if both instances access `/mnt/ssd` (one as source, one as destination), schedule them at different times to avoid moving files that are still being written.
-
-> [!NOTE]  
-> If `INSTANCE_ID` is not set, the original behavior is maintained which will block all any additional instances from running.
 
 ### Atomic File Moves
 Atomic file moves uses temporary filenames during the transfer process, similar to how rsync operates. This solves a race condition when using mergerfs with `func.getattr=newest`, where accessing files during a move can become unpredictable as both the source and incomplete destination file exist with the same name.
