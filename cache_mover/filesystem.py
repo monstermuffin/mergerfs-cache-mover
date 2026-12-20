@@ -39,23 +39,21 @@ def is_excluded(path, excluded_dirs):
     
     return False
 
-def get_file_inode(path):
+def get_file_mtime(path, default=None):
     try:
-        return os.stat(path).st_ino
+        return os.lstat(path).st_mtime
     except (OSError, IOError) as e:
-        logging.warning(f"Error getting inode for {path}: {e}")
-        return None
+        logging.warning(f"Error getting mtime for {path}: {e}")
+        return default
 
 def get_hardlink_groups(files):
     hardlink_groups = defaultdict(list)
     
     for file_path in files:
         try:
-            inode = get_file_inode(file_path)
-            if inode is not None:
-                nlink = os.stat(file_path).st_nlink
-                if nlink > 1:
-                    hardlink_groups[inode].append(file_path)
+            file_stat = os.stat(file_path)
+            if file_stat.st_nlink > 1:
+                hardlink_groups[file_stat.st_dev, file_stat.st_ino].append(file_path)
         except (OSError, IOError) as e:
             logging.warning(f"Error processing hardlink for {file_path}: {e}")
             continue
