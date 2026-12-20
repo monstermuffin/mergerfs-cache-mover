@@ -19,7 +19,7 @@ from cache_mover.cleanup import CleanupManager
 
 instance_lock._LOCK_ROOT = Path(os.environ['TEST_LOCK_ROOT'])
 
-def hold_lock(self):
+def hold_lock(self, *, age_only=False):
     Path(os.environ['TEST_READY']).touch()
     sys.stdin.read()
 

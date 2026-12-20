@@ -42,6 +42,7 @@ Copy `config.example.yml` to `config.yml` and set up your `config.yml` with the 
 - `AUTO_UPDATE`: Allows the script to update itself from GitHub on ever run.
 - `THRESHOLD_PERCENTAGE`: The usage percentage of the cache directory that triggers the file-moving process.
 - `TARGET_PERCENTAGE`: The target usage percentage to achieve after moving files.
+- `AGE_THRESHOLD_DAYS`: Minimum age in days by modification time for moves at or below `THRESHOLD_PERCENTAGE`. Defaults to `0` (disabled). Fractional days are supported.
 - `MAX_WORKERS`: The maximum number of parallel file-moving operations.
 - `MAX_LOG_SIZE_MB`: The maximum size for the log file before it's rotated.
 - `BACKUP_COUNT`: The number of backup log files to maintain.
@@ -109,6 +110,7 @@ All configuration options can be set via environment variables:
 - `SCHEDULE`: Cron expression for scheduling (default: "0 3 * * *")
 - `THRESHOLD_PERCENTAGE`: Usage percentage that triggers moves (default: 70)
 - `TARGET_PERCENTAGE`: Target usage percentage (default: 25)
+- `AGE_THRESHOLD_DAYS`: Minimum modification age in days for moves at or below the usage threshold (default: 0, disabled)
 - `LOG_LEVEL`: Log level (default: INFO, examples: `DEBUG`, `INFO`, `WARNING`, `ERROR`).
 - `MAX_WORKERS`: Maximum parallel file moves (default: 8)
 - `EXCLUDED_DIRS`: Comma-separated list of directories to exclude (e.g., `"snapraid,media/downloads,media/torrents/audiobooks"`)
@@ -187,6 +189,12 @@ For hardlink preservation to work properly, you must mount both:
 The script logs its operations, which includes information on moved files, errors, and other warnings. The logs are rotated based on the file size and backup count defined in config.yml.
 
 Docker logs are shown in console at runtime, and also as a file on the host if you bind mount, as below.
+
+## Moving files by age
+
+Set `AGE_THRESHOLD_DAYS: 7` under `Settings` in YAML or set the `AGE_THRESHOLD_DAYS=7` environment variable. At or below `THRESHOLD_PERCENTAGE`, the mover selects all otherwise eligible entries modified at least seven days ago, even when usage is already below `TARGET_PERCENTAGE`. Hardlink groups are selected together using their shared modification time. A symbolic link is selected using its own modification time.
+
+Above `THRESHOLD_PERCENTAGE`, the mover uses the normal capacity policy and can move newer files to reach `TARGET_PERCENTAGE`. Setting both capacity percentages to zero still empties the cache. `MOVE_ORDER` controls ordering in either mode and `--dry-run` previews the selected policy.
 
 ## Notifications
 As of v1.1 support for various notification methods through was added via the Apprise library. This includes detailed notifications for script completion, threshold alerts, and error states.
