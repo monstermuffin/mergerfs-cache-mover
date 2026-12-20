@@ -7,7 +7,7 @@ import sys
 
 from cache_mover.config import load_config
 from cache_mover.logging_setup import setup_logging
-from cache_mover.filesystem import is_script_running
+from cache_mover.instance_lock import InstanceAlreadyRunning, acquire_instance_lock
 from cache_mover.updater import auto_update
 from cache_mover.notifications import NotificationManager
 from cache_mover.cleanup import CleanupManager
@@ -42,18 +42,25 @@ def main():
     logger = setup_logging(config, args.console_log)
 
     instance_id = config['Settings'].get('INSTANCE_ID')
-    is_running, running_instances = is_script_running(instance_id)
-    if is_running:
+    try:
+        lock = acquire_instance_lock(instance_id)
+    except InstanceAlreadyRunning:
         if instance_id:
-            logger.error(f"Another instance with ID '{instance_id}' is already running:")
+            logger.error("Another instance is already running and blocks instance ID %r", instance_id)
         else:
-            logger.error("Another instance is already running:")
-        for instance in running_instances:
-            logger.error(f"  {instance}")
+            logger.error("Another instance is already running")
+        sys.exit(1)
+    except OSError as error:
+        logger.error("Unable to acquire the instance lock: %s", error)
         sys.exit(1)
 
+    with lock:
+        run_mover(config, args.dry_run, logger)
+
+
+def run_mover(config, dry_run, logger):
     notification_mgr = NotificationManager(config)
-    cleanup_mgr = CleanupManager(config, args.dry_run)
+    cleanup_mgr = CleanupManager(config, dry_run)
 
     if config['Settings'].get('AUTO_UPDATE', False):
         if not auto_update(config):
@@ -63,7 +70,7 @@ def main():
     cleanup_orphaned_temp_files(
         config['Paths']['BACKING_PATH'],
         config['Settings']['EXCLUDED_DIRS'],
-        dry_run=args.dry_run
+        dry_run=dry_run
     )
 
     try:
@@ -73,7 +80,7 @@ def main():
         # Fix: Empty cache mode should still notify if NOTIFY_THRESHOLD
         empty_cache_mode = (cleanup_mgr.threshold == 0 and cleanup_mgr.target == 0)
         
-        if not args.dry_run and not needs_cleanup and not age_only:
+        if not dry_run and not needs_cleanup and not age_only:
             logger.info("Cache usage below threshold")
             notification_mgr.notify_threshold_not_met(current_usage, cleanup_mgr.threshold)
             sys.exit(0)
@@ -85,7 +92,7 @@ def main():
         signal.signal(signal.SIGTERM, signal_handler)
 
         result = cleanup_mgr.run_cleanup(age_only=age_only)
-        if not args.dry_run:
+        if not dry_run:
             if result:
                 moved_count, final_usage, total_bytes, elapsed_time, avg_speed = result
                 notification_mgr.notify_completion(
@@ -101,7 +108,7 @@ def main():
                 notification_mgr.notify_threshold_not_met(current_usage, cleanup_mgr.threshold)
             elif age_only:
                 notification_mgr.notify_threshold_not_met(current_usage, cleanup_mgr.threshold)
-        elif args.dry_run and result:
+        elif dry_run and result:
             logger.info("DRY RUN: Skipping notification")
 
     except Exception as e:
