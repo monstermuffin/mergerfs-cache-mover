@@ -378,12 +378,14 @@ def move_symlink(src, dest_base, config, dry_run=False, stop_event=None):
 # label: log name, func/arg: move call, path: file used for ordering, count: files it covers, size: bytes it frees on the cache
 MoveTask = namedtuple('MoveTask', ['label', 'func', 'arg', 'path', 'count', 'size'])
 
-def get_disk_size(path):
+def get_reclaimable_size(path, cache_device, link_count):
     try:
-        return os.lstat(path).st_blocks * 512
+        file_stat = os.lstat(path)
+        if file_stat.st_dev == cache_device and file_stat.st_nlink == link_count:
+            return file_stat.st_blocks * 512
     except OSError as e:
         logging.warning(f"Error getting size of {path}: {e}")
-        return 0
+    return 0
 
 def get_bytes_to_free(config):
     threshold = config['Settings']['THRESHOLD_PERCENTAGE']
@@ -391,6 +393,8 @@ def get_bytes_to_free(config):
     if threshold == 0 and target == 0:
         return float('inf')
     usage = shutil.disk_usage(config['Paths']['CACHE_PATH'])
+    if (usage.used / usage.total) * 100 <= target:
+        return 0
     return usage.used - usage.total * target / 100
 
 def plan_moves(tasks, bytes_to_free):
@@ -406,10 +410,18 @@ def plan_moves(tasks, bytes_to_free):
 
 def build_tasks(files_to_move, config):
     regular_files, hardlink_groups, symlinks = files_to_move
-    tasks = [MoveTask(src, move_file, src, src, 1, get_disk_size(src)) for src in regular_files]
+    if not regular_files and not hardlink_groups and not symlinks:
+        return []
+
+    cache_device = os.stat(config['Paths']['CACHE_PATH']).st_dev
+    tasks = [
+        MoveTask(src, move_file, src, src, 1, get_reclaimable_size(src, cache_device, 1))
+        for src in regular_files
+    ]
     tasks += [
-        MoveTask(f"hardlink_group_{inode}", move_hardlinked_files, group, group[0], len(group), get_disk_size(group[0]))
-        for inode, group in hardlink_groups.items()
+        MoveTask(f"hardlink_group_{identity}", move_hardlinked_files, group, group[0], len(group),
+                 get_reclaimable_size(group[0], cache_device, len(group)))
+        for identity, group in hardlink_groups.items()
     ]
     tasks += [MoveTask(f"symlink_{src}", move_symlink, src, src, 1, 0) for src in symlinks]
 
@@ -466,7 +478,7 @@ def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=Non
                 except Exception as e:
                     logging.error(f"Error processing {task.label}: {e}")
 
-            # Nothing is deleted in a dry run, so usage never changes and another batch would repeat this one
+            # Only the initial plan can be previewed without measuring actual space reclaimed.
             if dry_run:
                 break
 
@@ -481,7 +493,7 @@ def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=Non
         # Convert to MB/s for logging
         mb_per_second = avg_speed / (1024 * 1024)
         logging.info(
-            f"Moved {moved_count} files ({_format_bytes(total_bytes_moved)}) "
+            f"{'Would move' if dry_run else 'Moved'} {moved_count} files ({_format_bytes(total_bytes_moved)}) "
             f"in {elapsed_time:.1f}s ({mb_per_second:.2f} MB/s)"
         )
 
