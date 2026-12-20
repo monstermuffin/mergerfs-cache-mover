@@ -430,7 +430,7 @@ def build_tasks(files_to_move, config):
         logging.info("Moving files oldest first (MOVE_ORDER: oldest)")
     return tasks
 
-def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=None):
+def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=None, *, age_only=False):
     remaining = build_tasks(files_to_move, config)
     if not remaining:
         return 0, 0, 0, 0
@@ -445,7 +445,7 @@ def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=Non
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         while remaining and not (stop_event and stop_event.is_set()):
-            bytes_to_free = get_bytes_to_free(config)
+            bytes_to_free = float('inf') if age_only else get_bytes_to_free(config)
             if bytes_to_free <= 0:
                 logging.info(f"Target usage of {target_percentage}% reached.")
                 break
@@ -454,7 +454,9 @@ def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=Non
             remaining = remaining[len(batch):]
             planned_files = sum(task.count for task in batch)
             planned_bytes = sum(task.size for task in batch)
-            if bytes_to_free == float('inf'):
+            if age_only:
+                logging.info(f"Planned {planned_files} files that meet the age threshold")
+            elif bytes_to_free == float('inf'):
                 logging.info(f"Planned {planned_files} files ({_format_bytes(planned_bytes)}) to empty the cache")
             else:
                 logging.info(
@@ -483,7 +485,7 @@ def move_files_concurrently(files_to_move, config, dry_run=False, stop_event=Non
                 break
 
     stopped = stop_event and stop_event.is_set()
-    if not remaining and not dry_run and not stopped and 0 < get_bytes_to_free(config) < float('inf'):
+    if not age_only and not remaining and not dry_run and not stopped and 0 < get_bytes_to_free(config) < float('inf'):
         logging.warning(f"No files left to move, but cache usage is still above the {target_percentage}% target")
 
     elapsed_time = time() - start_time

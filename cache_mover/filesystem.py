@@ -70,7 +70,7 @@ def is_symlink(path):
         logging.warning(f"Error checking symlink for {path}: {e}")
         return False, None
 
-def gather_files_to_move(config):
+def gather_files_to_move(config, *, mtime_cutoff=None):
     cache_path = config['Paths']['CACHE_PATH']
     excluded_dirs = config['Settings']['EXCLUDED_DIRS']
     files_to_move = []
@@ -104,6 +104,14 @@ def gather_files_to_move(config):
     hardlink_groups = get_hardlink_groups(files_to_move)
     hardlinked_files = set(f for group in hardlink_groups.values() for f in group)
     regular_files = [f for f in files_to_move if f not in hardlinked_files]
+
+    if mtime_cutoff is not None:
+        def is_old_enough(path):
+            return get_file_mtime(path, default=float('inf')) <= mtime_cutoff
+
+        regular_files = [path for path in regular_files if is_old_enough(path)]
+        hardlink_groups = {key: group for key, group in hardlink_groups.items() if is_old_enough(group[0])}
+        symlinks = {path: target for path, target in symlinks.items() if is_old_enough(path)}
 
     return regular_files, hardlink_groups, symlinks
 
