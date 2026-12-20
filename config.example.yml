@@ -9,6 +9,7 @@ Settings:
   UPDATE_BRANCH: main  #main/dev
   THRESHOLD_PERCENTAGE: 70 #The usage percentage of the cache directory that triggers the file-moving process. Set both this and TARGET_PERCENTAGE to 0 to empty the cache completely (excluding excluded/snapraid files).
   TARGET_PERCENTAGE: 25 #The target usage percentage to achieve after moving files. Set both this and THRESHOLD_PERCENTAGE to 0 to empty the cache completely.
+  AGE_THRESHOLD_DAYS: 0 #At or below the usage threshold, move files at least this many days old by modification time. 0 disables age-based moves.
   MAX_WORKERS: 8 #The maximum number of parallel file-moving operations. Lower this if you don't have many disks or your cache isn't a speedy boii.
   MAX_LOG_SIZE_MB: 100 #The maximum size for the log file before it's rotated.
   BACKUP_COUNT: 5 #The number of backup log files to maintain.
@@ -27,5 +28,7 @@ Settings:
 
   KEEP_EMPTY_DIRS: false #Set to true to preserve empty directories after moving files.
   POST_MOVE_COMMAND: [] #Optional executable and arguments, e.g. ["/bin/sh", "/hooks/after-move.sh"].
+
+  MOVE_ORDER: walk #walk: directory-walk order. oldest: least recently modified files first, so the newest stay on the cache.
 
   # INSTANCE_ID: tier01  #For running multiple instances, read README.md for more info, leave blank if unsure.

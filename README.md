@@ -42,6 +42,7 @@ Copy `config.example.yml` to `config.yml` and set up your `config.yml` with the 
 - `AUTO_UPDATE`: Allows the script to update itself from GitHub on ever run.
 - `THRESHOLD_PERCENTAGE`: The usage percentage of the cache directory that triggers the file-moving process.
 - `TARGET_PERCENTAGE`: The target usage percentage to achieve after moving files.
+- `AGE_THRESHOLD_DAYS`: Minimum age in days by modification time for moves at or below `THRESHOLD_PERCENTAGE`. Defaults to `0` (disabled). Fractional days are supported.
 - `MAX_WORKERS`: The maximum number of parallel file-moving operations.
 - `MAX_LOG_SIZE_MB`: The maximum size for the log file before it's rotated.
 - `BACKUP_COUNT`: The number of backup log files to maintain.
@@ -52,6 +53,7 @@ Copy `config.example.yml` to `config.yml` and set up your `config.yml` with the 
 - `EXCLUDED_DIRS`: Directories to exclude from cache moving operations (see [Excluded Directories](#excluded-directories) for details)
 - `KEEP_EMPTY_DIRS`: Preserve empty directories after moving files (default false)
 - `SKIP_HARDLINKED_FILES`: Skip any file whose link count is greater than 1, leaving it on cache until it becomes the sole remaining hard link (default false)
+- `MOVE_ORDER`: The order files are moved in. `walk` (default) moves them in directory-walk order; `oldest` moves the least recently modified first, so the newest files stay on the cache
 
 > [!WARNING]  
 > This script must be run as root (using sudo) for the following reasons:
@@ -108,6 +110,7 @@ All configuration options can be set via environment variables:
 - `SCHEDULE`: Cron expression for scheduling (default: "0 3 * * *")
 - `THRESHOLD_PERCENTAGE`: Usage percentage that triggers moves (default: 70)
 - `TARGET_PERCENTAGE`: Target usage percentage (default: 25)
+- `AGE_THRESHOLD_DAYS`: Minimum modification age in days for moves at or below the usage threshold (default: 0, disabled)
 - `LOG_LEVEL`: Log level (default: INFO, examples: `DEBUG`, `INFO`, `WARNING`, `ERROR`).
 - `MAX_WORKERS`: Maximum parallel file moves (default: 8)
 - `EXCLUDED_DIRS`: Comma-separated list of directories to exclude (e.g., `"snapraid,media/downloads,media/torrents/audiobooks"`)
@@ -117,6 +120,7 @@ All configuration options can be set via environment variables:
 - `INSTANCE_ID`: Optional unique identifier for running multiple instances (default none)
 - `KEEP_EMPTY_DIRS`: Preserve empty directories after moving files (default false)
 - `SKIP_HARDLINKED_FILES`: Skip any file whose link count is greater than 1 (default false)
+- `MOVE_ORDER`: `walk` (default, directory-walk order) or `oldest` (least recently modified first)
 - `POST_MOVE_COMMAND`: Optional post-move command as a JSON array of strings (default `[]`).
 
 ### Post-move command
@@ -212,6 +216,12 @@ For hardlink preservation to work properly, you must mount both:
 The script logs its operations, which includes information on moved files, errors, and other warnings. The logs are rotated based on the file size and backup count defined in config.yml.
 
 Docker logs are shown in console at runtime, and also as a file on the host if you bind mount, as below.
+
+## Moving files by age
+
+Set `AGE_THRESHOLD_DAYS: 7` under `Settings` in YAML or set the `AGE_THRESHOLD_DAYS=7` environment variable. At or below `THRESHOLD_PERCENTAGE`, the mover selects all otherwise eligible entries modified at least seven days ago, even when usage is already below `TARGET_PERCENTAGE`. Hardlink groups are selected together using their shared modification time. A symbolic link is selected using its own modification time.
+
+Above `THRESHOLD_PERCENTAGE`, the mover uses the normal capacity policy and can move newer files to reach `TARGET_PERCENTAGE`. Setting both capacity percentages to zero still empties the cache. `MOVE_ORDER` controls ordering in either mode and `--dry-run` previews the selected policy.
 
 ## Notifications
 As of v1.1 support for various notification methods through was added via the Apprise library. This includes detailed notifications for script completion, threshold alerts, and error states.
@@ -534,15 +544,14 @@ If enabled the script checks for updates at runtime from the GitHub and automati
 > Auto-update only pulls updated Python files, it does not update pip dependencies. If a new version adds new dependencies, re-run `venv/bin/pip install -r requirements.txt` manually after the update, or check the changelog for dependency changes.
 
 ### Multiple Instances
-By default, the script prevents multiple instances from running concurrently to avoid conflicts. However, if you you require multiple instances for any reason, you can use the `INSTANCE_ID` setting.
+By default, the script prevents overlapping runs under the same user, including scheduled runs, manual runs, and dry runs. Set `INSTANCE_ID` to allow named instances to run concurrently.
 
-When `INSTANCE_ID` is set, only instances with the **same** ID will block each other, allowing instances with different IDs to run simultaneously.
+Two runs with different IDs can run simultaneously. A run without an ID blocks all other runs and can only start when no other run is active.
+
+The mover creates a private lock directory at `/var/tmp/mergerfs-cache-mover-<uid>`. Use the same account for scheduled and manual runs and run both inside the same container for Docker deployments. Lock files stay in place so all runs use the same files. The OS releases the locks when the process exits, even after a crash. Leave the directory and its files in place while any mover runs are active.
 
 > [!WARNING]  
 > When using multiple instances, ensure your schedules don't overlap if they share storage paths. For example, if both instances access `/mnt/ssd` (one as source, one as destination), schedule them at different times to avoid moving files that are still being written.
-
-> [!NOTE]  
-> If `INSTANCE_ID` is not set, the original behavior is maintained which will block all any additional instances from running.
 
 ### Atomic File Moves
 Atomic file moves uses temporary filenames during the transfer process, similar to how rsync operates. This solves a race condition when using mergerfs with `func.getattr=newest`, where accessing files during a move can become unpredictable as both the source and incomplete destination file exist with the same name.

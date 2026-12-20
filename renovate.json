@@ -4,12 +4,13 @@
     "config:recommended",
     ":semanticCommits"
   ],
+  "baseBranchPatterns": ["$default"],
   "packageRules": [
     {
       "matchUpdateTypes": [
         "major"
       ],
-      "baseBranches": [
+      "matchBaseBranches": [
         "main"
       ],
       "automerge": false
@@ -18,7 +19,7 @@
       "matchUpdateTypes": [
         "major"
       ],
-      "baseBranches": [
+      "matchBaseBranches": [
         "dev"
       ],
       "automerge": true

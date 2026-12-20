@@ -1,5 +1,7 @@
 import logging
 from threading import Event
+from time import time
+from .config import SECONDS_PER_DAY
 from .filesystem import (
     get_fs_usage,
     gather_files_to_move,
@@ -15,6 +17,7 @@ class CleanupManager:
         self.cache_path = config['Paths']['CACHE_PATH']
         self.threshold = config['Settings']['THRESHOLD_PERCENTAGE']
         self.target = config['Settings']['TARGET_PERCENTAGE']
+        self.age_threshold_days = config['Settings'].get('AGE_THRESHOLD_DAYS', 0)
 
     def check_usage(self):
         current_usage = get_fs_usage(self.cache_path)
@@ -29,8 +32,12 @@ class CleanupManager:
         
         return current_usage, needs_cleanup
 
-    def run_cleanup(self):
-        files_to_move = gather_files_to_move(self.config)
+    def run_cleanup(self, *, age_only=False):
+        mtime_cutoff = None
+        if age_only:
+            mtime_cutoff = time() - self.age_threshold_days * SECONDS_PER_DAY
+            logging.info(f"Looking for files at least {self.age_threshold_days:g} days old by modification time")
+        files_to_move = gather_files_to_move(self.config, mtime_cutoff=mtime_cutoff)
         regular_files, hardlink_groups, symlinks = files_to_move
         total_files = len(regular_files) + sum(len(group) for group in hardlink_groups.values()) + len(symlinks)
         
@@ -49,7 +56,8 @@ class CleanupManager:
             files_to_move,
             self.config,
             self.dry_run,
-            self.stop_event
+            self.stop_event,
+            age_only=age_only,
         )
 
         if not self.dry_run and moved_count > 0:
@@ -68,4 +76,4 @@ class CleanupManager:
         return moved_count, final_usage, total_bytes, elapsed_time, avg_speed, failed_moves
 
     def stop(self):
-        self.stop_event.set() 
+        self.stop_event.set()
